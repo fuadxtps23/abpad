@@ -7,6 +7,13 @@ fingers press your osu! keys.
 The local web UI lets you drag out the touchpad area and the screen area and see
 your fingers live.
 
+> [!WARNING]
+> **This project is vibecoded.** Most of the code was written with an AI assistant
+> and only tested on one setup (HP ProBook, ELAN touchpad, KDE Plasma Wayland,
+> osu-winello). It may have bugs and may not work on your hardware. It grabs input
+> devices and creates virtual ones, so read the code before running it and use it
+> at your own risk. Issues and PRs are welcome.
+
 ![AbPad web UI](assets/screenshot-ui.png)
 
 ---
