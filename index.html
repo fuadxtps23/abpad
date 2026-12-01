@@ -7,7 +7,8 @@ header{display:flex;align-items:center;gap:16px;padding:14px 22px;background:var
 h1{font-size:18px;margin:0;color:var(--ac)}#devsel{width:auto;max-width:420px;font-size:12px}#devmm{color:var(--mut);font-size:12px}
 .sw{margin-left:auto;display:flex;align-items:center;gap:10px}
 button{background:#2c2c3c;color:var(--fg);border:1px solid #3a3a4c;border-radius:6px;padding:6px 12px;cursor:pointer}
-button:hover{border-color:var(--ac)}button.on{background:var(--ac);border-color:var(--ac);color:#000;font-weight:600}
+button:hover{border-color:var(--ac)}button.ok{background:#4caf7a!important;border-color:#4caf7a!important;color:#000}button.err{background:#e05555!important;border-color:#e05555!important;color:#fff}
+button.on{background:var(--ac);border-color:var(--ac);color:#000;font-weight:600}
 main{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 22px}
 .card{background:var(--pn);border-radius:10px;padding:14px;border:1px solid #2c2c3a}
 .card h2{font-size:14px;margin:0 0 10px;color:var(--ac2);display:flex;gap:8px;align-items:center}
@@ -122,8 +123,11 @@ document.querySelectorAll('[data-sc]').forEach(b=>b.onclick=()=>{const k=b.datas
  if(k=='center'){const w=a[2]-a[0],h=a[3]-a[1];a=[(1-w)/2,(1-h)/2,(1+w)/2,(1+h)/2]}push({screen_area:a});nums('sc')});
 const fields=['output','mode','key1','key2','clickpad_key','screen_w','screen_h','smoothing','toggle_fingers','invert_x','invert_y'];
 function fillForm(){for(const f of fields){const el=$(f);if(el.type=='checkbox')el.checked=!!cfg[f];else el.value=cfg[f]}}
-$('save').onclick=async()=>{const o={};for(const f of fields){const el=$(f);o[f]=el.type=='checkbox'?el.checked:el.type=='number'?+el.value:el.value}
- const r=await post('/api/config',o);cfg=r.cfg;layout();$('status').textContent='saved';setTimeout(()=>$('status').textContent='',1200)};
+let saveTimer;$('save').onclick=async()=>{const b=$('save');clearTimeout(saveTimer);b.disabled=true;b.textContent='Saving…';
+ const o={};for(const f of fields){const el=$(f);o[f]=el.type=='checkbox'?el.checked:el.type=='number'?+el.value:el.value}
+ try{const r=await post('/api/config',o);if(!r.cfg)throw 0;cfg=r.cfg;layout();b.textContent='Saved!';b.classList.add('ok')}
+ catch(e){b.textContent='Save failed';b.classList.add('err')}
+ finally{b.disabled=false;saveTimer=setTimeout(()=>{b.textContent='Save';b.classList.remove('ok','err')},1000)}};
 $('tog').onclick=()=>post('/api/enable',{enabled:!state.enabled});
 function setTog(on){const t=$('tog');t.textContent=on?'ON — touchpad captured':'OFF';t.classList.toggle('on',on)}
 async function loadCfg(){const r=await (await fetch('/api/config')).json();cfg=r.cfg;info=r.info;
