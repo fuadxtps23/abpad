@@ -52,27 +52,51 @@ def save_cfg(c):
     os.replace(tmp, CFG_PATH)
 
 
-def find_device(name):
-    if name and name != "auto":
-        return evdev.InputDevice(name)
+def is_touch(d):
+    abs_codes = [a[0] if isinstance(a, tuple) else a for a in d.capabilities().get(E.EV_ABS, [])]
+    return E.ABS_MT_POSITION_X in abs_codes and E.ABS_MT_POSITION_Y in abs_codes
+
+
+def list_touch_devices():
+    """Multitouch devices (touchpads, touchscreens) except our own virtual ones."""
+    out = []
     for p in evdev.list_devices():
-        d = evdev.InputDevice(p)
-        caps = d.capabilities()
-        if "touchpad" in d.name.lower() and E.ABS_MT_POSITION_X in [a[0] if isinstance(a, tuple) else a for a in caps.get(E.EV_ABS, [])]:
-            return d
-        d.close()
-    raise SystemExit("no touchpad found")
+        try:
+            d = evdev.InputDevice(p)
+        except OSError:
+            continue
+        try:
+            if is_touch(d) and not d.name.startswith("osu-touchpad"):
+                out.append({"path": d.path, "name": d.name,
+                            "touchpad": "touchpad" in d.name.lower()})
+        finally:
+            d.close()
+    out.sort(key=lambda x: (not x["touchpad"], x["name"]))
+    return out
+
+
+def find_device(sel):
+    """sel: "auto", a device name, or a /dev/input path."""
+    devs = list_touch_devices()
+    pick = None
+    if sel and sel != "auto":
+        pick = next((x for x in devs if x["path"] == sel), None) or \
+               next((x for x in devs if x["name"] == sel), None)
+        if pick is None:
+            print(f"device {sel!r} not found, falling back to auto", file=sys.stderr)
+    if pick is None:
+        pick = next((x for x in devs if x["touchpad"]), None) or (devs[0] if devs else None)
+    if pick is None:
+        raise SystemExit("no multitouch device found")
+    return evdev.InputDevice(pick["path"])
 
 
 class Mapper:
     def __init__(self):
         self.lock = threading.RLock()
         self.cfg = load_cfg()
-        self.dev = find_device(self.cfg["device"])
-        ax = dict(self.dev.capabilities()[E.EV_ABS])
-        self.xi, self.yi = ax[E.ABS_MT_POSITION_X], ax[E.ABS_MT_POSITION_Y]
-        self.nslots = ax[E.ABS_MT_SLOT].max + 1
-        self.slots = [{"id": -1, "x": 0, "y": 0} for _ in range(self.nslots)]
+        self.dev = None
+        self.open_device(self.cfg["device"])
         self.cur_slot = 0
         self.order = []            # tracking ids in contact order
         self.primary = None        # tracking id controlling cursor (aim_tap)
@@ -102,6 +126,32 @@ class Mapper:
         kb_keys = [c for n, c in E.ecodes.items() if n.startswith("KEY_") and 0 < c < 249]
         self.kb = UInput({E.EV_KEY: sorted(set(kb_keys))}, name="osu-touchpad keys")
         self.set_enabled(self.cfg["enabled"], save=False)
+
+    def open_device(self, sel):
+        dev = find_device(sel)
+        ax = dict(dev.capabilities()[E.EV_ABS])
+        if self.dev is not None:
+            try:
+                self.dev.close()
+            except OSError:
+                pass
+        self.dev = dev
+        self.xi, self.yi = ax[E.ABS_MT_POSITION_X], ax[E.ABS_MT_POSITION_Y]
+        self.nslots = (ax[E.ABS_MT_SLOT].max + 1) if E.ABS_MT_SLOT in ax else 1
+        self.slots = [{"id": -1, "x": 0, "y": 0} for _ in range(self.nslots)]
+        self.cur_slot = 0
+        self.order, self.primary = [], None
+        print(f"device: {dev.path} {dev.name}  slots={self.nslots}", flush=True)
+
+    def switch_device(self, sel):
+        with self.lock:
+            was = self.grabbed
+            self.set_enabled(False, save=False)
+            self.open_device(sel)
+            self.cfg["device"] = sel
+            if was:
+                self.set_enabled(True, save=False)
+            save_cfg(self.cfg)
 
     # ---------- output ----------
     def code(self, name):
@@ -199,8 +249,10 @@ class Mapper:
 
     def update_cfg(self, new):
         with self.lock:
+            if "device" in new and new["device"] != self.cfg["device"]:
+                self.switch_device(new.pop("device"))
             for k, v in new.items():
-                if k in DEFAULT and k != "enabled":
+                if k in DEFAULT and k not in ("enabled", "device"):
                     self.cfg[k] = v
             self.release_all()
             save_cfg(self.cfg)
@@ -270,14 +322,21 @@ class Mapper:
 
     def run(self):
         downs, ups = [], []
-        fd = self.dev.fd
         while True:
-            r, _, _ = select.select([fd], [], [], 0.5)
-            if not r:
+            dev = self.dev
+            try:
+                r, _, _ = select.select([dev.fd], [], [], 0.2)
+            except (OSError, ValueError):
+                time.sleep(0.2)   # device being swapped / closed
+                continue
+            if not r or dev is not self.dev:
                 continue
             try:
-                events = list(self.dev.read())
+                events = list(dev.read())
             except BlockingIOError:
+                continue
+            except OSError:
+                time.sleep(0.2)
                 continue
             with self.lock:
                 for ev in events:
@@ -344,7 +403,11 @@ class H(BaseHTTPRequestHandler):
             info = {"tp_w": M.xi.max - M.xi.min, "tp_h": M.yi.max - M.yi.min,
                     "tp_res_x": M.xi.resolution or 1, "tp_res_y": M.yi.resolution or 1,
                     "device": M.dev.name}
+            info["path"] = M.dev.path
             return self.send(200, json.dumps({"cfg": M.cfg, "info": info}))
+        if self.path == "/api/devices":
+            return self.send(200, json.dumps({"devices": list_touch_devices(),
+                                              "current": M.dev.path}))
         if self.path == "/api/stream":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -377,7 +440,6 @@ class H(BaseHTTPRequestHandler):
 def main():
     global M
     M = Mapper()
-    print(f"device: {M.dev.path} {M.dev.name}  slots={M.nslots}")
     print(f"web UI: http://127.0.0.1:{PORT}")
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     srv.daemon_threads = True

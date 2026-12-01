@@ -4,7 +4,7 @@
 :root{--bg:#16161d;--pn:#1f1f2a;--fg:#e8e8f0;--mut:#8a8aa0;--ac:#ff66aa;--ac2:#66ccff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
 header{display:flex;align-items:center;gap:16px;padding:14px 22px;background:var(--pn);border-bottom:1px solid #2c2c3a}
-h1{font-size:18px;margin:0;color:var(--ac)}#dev{color:var(--mut);font-size:12px}
+h1{font-size:18px;margin:0;color:var(--ac)}#devsel{width:auto;max-width:420px;font-size:12px}#devmm{color:var(--mut);font-size:12px}
 .sw{margin-left:auto;display:flex;align-items:center;gap:10px}
 button{background:#2c2c3c;color:var(--fg);border:1px solid #3a3a4c;border-radius:6px;padding:6px 12px;cursor:pointer}
 button:hover{border-color:var(--ac)}button.on{background:var(--ac);border-color:var(--ac);color:#000;font-weight:600}
@@ -22,7 +22,7 @@ input[type=checkbox]{width:auto}
 .full{grid-column:1/-1}.hint{color:var(--mut);font-size:12px;line-height:1.5}
 #status{font-size:12px;color:var(--mut)}
 </style></head><body>
-<header><h1>osu! touchpad</h1><div id="dev"></div>
+<header><h1>osu! touchpad</h1><select id="devsel" title="Touch device"></select><button id="devrf" title="Rescan devices">⟳</button><span id="devmm"></span>
 <div class="sw"><span id="status"></span><button id="tog">OFF</button></div></header>
 <main>
 <div class="card"><h2>Touchpad area<span id="tpinfo"></span></h2>
@@ -126,8 +126,16 @@ $('save').onclick=async()=>{const o={};for(const f of fields){const el=$(f);o[f]
  const r=await post('/api/config',o);cfg=r.cfg;layout();$('status').textContent='saved';setTimeout(()=>$('status').textContent='',1200)};
 $('tog').onclick=()=>post('/api/enable',{enabled:!state.enabled});
 function setTog(on){const t=$('tog');t.textContent=on?'ON — touchpad captured':'OFF';t.classList.toggle('on',on)}
-(async()=>{const r=await (await fetch('/api/config')).json();cfg=r.cfg;info=r.info;
- $('dev').textContent=info.device+' — '+(info.tp_w/info.tp_res_x).toFixed(0)+'×'+(info.tp_h/info.tp_res_y).toFixed(0)+' mm';
+async function loadCfg(){const r=await (await fetch('/api/config')).json();cfg=r.cfg;info=r.info;
+ $('devmm').textContent=(info.tp_w/info.tp_res_x).toFixed(0)+'×'+(info.tp_h/info.tp_res_y).toFixed(0)+' mm'}
+async function loadDevices(){const r=await (await fetch('/api/devices')).json(),s=$('devsel');s.innerHTML='';
+ const auto=document.createElement('option');auto.value='auto';auto.textContent='Auto (first touchpad)';s.append(auto);
+ for(const d of r.devices){const o=document.createElement('option');o.value=d.name;o.textContent=d.name+'  ('+d.path.replace('/dev/input/','')+')';s.append(o)}
+ s.value=cfg.device==='auto'?'auto':(r.devices.find(d=>d.name===cfg.device||d.path===cfg.device)?.name||'auto')}
+$('devsel').onchange=async()=>{const s=$('devsel');s.disabled=true;
+ try{await post('/api/config',{device:s.value});await loadCfg();layout();nums('tp')}finally{s.disabled=false}};
+$('devrf').onclick=loadDevices;
+(async()=>{await loadCfg();await loadDevices();
  fillForm();layout();nums('tp');nums('sc');hookDrag('tp');hookDrag('sc');
  const es=new EventSource('/api/stream');es.onmessage=m=>{state=JSON.parse(m.data);setTog(state.enabled)};
  (function loop(){draw('tp');draw('sc');requestAnimationFrame(loop)})()})();

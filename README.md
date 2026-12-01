@@ -127,7 +127,8 @@ AbPad picks the first device with "Touchpad" in its name. To check:
 grep -A4 -i touchpad /proc/bus/input/devices
 ```
 
-To use a different device, set `"device": "/dev/input/eventN"` in the config.
+To use a different device (another touchpad or a touchscreen), pick it from the
+**device dropdown** in the web UI header. Press ⟳ to rescan after plugging one in.
 
 ### 5. Set up osu-winello (osu! under Wine)
 
@@ -220,7 +221,7 @@ Pressing the pad down (clickpad) sends the *Clickpad press key* (default `Z`).
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `device` | `"auto"` | `auto` or a path like `/dev/input/event11` |
+| `device` | `"auto"` | `auto`, a device name (stable across reboots), or a path like `/dev/input/event11`. Pick it from the dropdown in the web UI header. |
 | `output` | `"tablet"` | `tablet` (virtual pen, needed for Wine) or `mouse` (absolute mouse). Restart after changing. |
 | `screen_w`, `screen_h` | `1536`, `864` | Logical screen size, used for the preview and presets |
 | `tp_area` | `[0,0,1,1]` | Touchpad area as `x0,y0,x1,y1` (0–1) |
@@ -238,6 +239,7 @@ Pressing the pad down (clickpad) sends the *Clickpad press key* (default `Z`).
 | Method | Path | Body | Description |
 |--------|------|------|-------------|
 | `GET` | `/api/config` | – | Current config plus touchpad info |
+| `GET` | `/api/devices` | – | Multitouch devices that can be picked |
 | `POST` | `/api/config` | partial config JSON | Update and save |
 | `POST` | `/api/enable` | `{"enabled": true}` | Capture on/off |
 | `GET` | `/api/stream` | – | Server-Sent Events, live fingers and cursor at 60 Hz |
