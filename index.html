@@ -1,0 +1,135 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>osu! touchpad</title>
+<style>
+:root{--bg:#16161d;--pn:#1f1f2a;--fg:#e8e8f0;--mut:#8a8aa0;--ac:#ff66aa;--ac2:#66ccff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+header{display:flex;align-items:center;gap:16px;padding:14px 22px;background:var(--pn);border-bottom:1px solid #2c2c3a}
+h1{font-size:18px;margin:0;color:var(--ac)}#dev{color:var(--mut);font-size:12px}
+.sw{margin-left:auto;display:flex;align-items:center;gap:10px}
+button{background:#2c2c3c;color:var(--fg);border:1px solid #3a3a4c;border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--ac)}button.on{background:var(--ac);border-color:var(--ac);color:#000;font-weight:600}
+main{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:18px 22px}
+.card{background:var(--pn);border-radius:10px;padding:14px;border:1px solid #2c2c3a}
+.card h2{font-size:14px;margin:0 0 10px;color:var(--ac2);display:flex;gap:8px;align-items:center}
+.card h2 span{margin-left:auto;color:var(--mut);font-weight:400;font-size:12px}
+canvas{width:100%;display:block;background:#0e0e14;border-radius:6px;cursor:crosshair;touch-action:none}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+.nums label,.grid label{display:flex;flex-direction:column;font-size:11px;color:var(--mut);gap:3px}
+input,select{background:#12121a;color:var(--fg);border:1px solid #3a3a4c;border-radius:5px;padding:5px 6px;width:100%}
+input[type=checkbox]{width:auto}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.full{grid-column:1/-1}.hint{color:var(--mut);font-size:12px;line-height:1.5}
+#status{font-size:12px;color:var(--mut)}
+</style></head><body>
+<header><h1>osu! touchpad</h1><div id="dev"></div>
+<div class="sw"><span id="status"></span><button id="tog">OFF</button></div></header>
+<main>
+<div class="card"><h2>Touchpad area<span id="tpinfo"></span></h2>
+<canvas id="tp"></canvas>
+<div class="nums" id="tpn"></div>
+<div class="row"><button data-tp="full">Full pad</button><button data-tp="aspect">Match screen-area aspect</button>
+<button data-tp="center">Center</button><label><input type="checkbox" id="lock"> lock aspect while dragging</label></div>
+<div class="hint">Drag inside box to move, drag corners/edges to resize, drag empty space to draw new box. Live fingers shown as dots.</div>
+</div>
+<div class="card"><h2>Screen area<span id="scinfo"></span></h2>
+<canvas id="sc"></canvas>
+<div class="nums" id="scn"></div>
+<div class="row"><button data-sc="full">Full screen</button><button data-sc="osu">osu! playfield</button>
+<button data-sc="osuwide">Playfield + margin</button><button data-sc="center">Center</button></div>
+<div class="hint">Pink dot = output cursor position.</div>
+</div>
+<div class="card full"><h2>Settings</h2>
+<div class="grid">
+<label>Mode<select id="mode"><option value="aim_tap">Aim + tap (1st finger aims, extra fingers press keys)</option>
+<option value="touch">Touch (every tap jumps cursor + presses key)</option></select></label>
+<label>Output device (restart daemon after change)<select id="output"><option value="tablet">Pen tablet (needed for osu!/wine)</option><option value="mouse">Absolute mouse</option></select></label>
+<label>Key 1<input id="key1"></label><label>Key 2<input id="key2"></label>
+<label>Clickpad press key (empty = none)<input id="clickpad_key"></label>
+<label>Screen width (logical px)<input id="screen_w" type="number"></label>
+<label>Screen height (logical px)<input id="screen_h" type="number"></label>
+<label>Smoothing (0 = off, max 0.95)<input id="smoothing" type="number" step="0.05" min="0" max="0.95"></label>
+<label>Toggle gesture fingers (0 = off)<input id="toggle_fingers" type="number" min="0" max="5"></label>
+<label><span><input type="checkbox" id="invert_x"> invert X</span></label>
+<label><span><input type="checkbox" id="invert_y"> invert Y</span></label>
+</div>
+<div class="row"><button id="save" class="on">Save</button><span class="hint">Keys use evdev names: KEY_Z, KEY_X, KEY_A, KEY_S, BTN_LEFT, BTN_RIGHT… Changes to areas apply live; settings apply on Save.</span></div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let cfg,info,state={fingers:[],cursor:[.5,.5],enabled:false};
+const ed={tp:{key:'tp_area',c:$('tp')},sc:{key:'screen_area',c:$('sc')}};
+function aspTp(){return (info.tp_w/info.tp_res_x)/(info.tp_h/info.tp_res_y)}
+function aspSc(){return cfg.screen_w/cfg.screen_h}
+function sizeCanvas(e,asp){const w=e.c.clientWidth;e.c.width=w*devicePixelRatio;e.c.height=w/asp*devicePixelRatio}
+let saveT;function push(partial){Object.assign(cfg,partial);clearTimeout(saveT);saveT=setTimeout(()=>post('/api/config',partial),120)}
+async function post(u,b){const r=await fetch(u,{method:'POST',body:JSON.stringify(b)});return r.json()}
+function clamp(v,a=0,b=1){return Math.min(b,Math.max(a,v))}
+function fix(a){let[x0,y0,x1,y1]=a;if(x1<x0)[x0,x1]=[x1,x0];if(y1<y0)[y0,y1]=[y1,y0];return[clamp(x0),clamp(y0),clamp(x1),clamp(y1)]}
+// physical aspect (w/h) of a normalized rect on each surface
+function rectAsp(name,a){const w=a[2]-a[0],h=a[3]-a[1];return name=='tp'?w/h*aspTp():w/h*aspSc()}
+function setAsp(name,a,asp,anchor='center'){ // keep width, adjust height (shrink width if overflow)
+ const base=name=='tp'?aspTp():aspSc();let w=a[2]-a[0],h=w*base/asp;
+ if(h>1){h=1;w=asp/base}const cx=(a[0]+a[2])/2,cy=(a[1]+a[3])/2;
+ let x0=cx-w/2,y0=cy-h/2;x0=clamp(x0,0,1-w);y0=clamp(y0,0,1-h);return[x0,y0,x0+w,y0+h]}
+function draw(name){
+ const e=ed[name],c=e.c,g=c.getContext('2d'),W=c.width,H=c.height,a=cfg[e.key];
+ g.clearRect(0,0,W,H);g.strokeStyle='#2a2a38';g.lineWidth=1;
+ for(let i=1;i<10;i++){g.beginPath();g.moveTo(W*i/10,0);g.lineTo(W*i/10,H);g.moveTo(0,H*i/10);g.lineTo(W,H*i/10);g.stroke()}
+ const x=a[0]*W,y=a[1]*H,w=(a[2]-a[0])*W,h=(a[3]-a[1])*H;
+ g.fillStyle=name=='tp'?'rgba(102,204,255,.15)':'rgba(255,102,170,.15)';g.fillRect(x,y,w,h);
+ g.strokeStyle=name=='tp'?'#66ccff':'#ff66aa';g.lineWidth=2*devicePixelRatio;g.strokeRect(x,y,w,h);
+ g.fillStyle=g.strokeStyle;const hs=5*devicePixelRatio;
+ for(const[px,py]of[[x,y],[x+w,y],[x,y+h],[x+w,y+h]])g.fillRect(px-hs,py-hs,hs*2,hs*2);
+ if(name=='tp'){for(const f of state.fingers){let fx=f.x,fy=f.y;if(cfg.invert_x)fx=1-fx;if(cfg.invert_y)fy=1-fy;
+   g.beginPath();g.arc(f.x*W,f.y*H,9*devicePixelRatio,0,7);g.fillStyle=f.role=='aim'?'#ffdd55':f.role?'#ff66aa':'#aaaacc';g.fill();
+   if(f.role){g.fillStyle='#fff';g.font=`${11*devicePixelRatio}px system-ui`;g.fillText(f.role.replace('KEY_',''),f.x*W+12*devicePixelRatio,f.y*H-8*devicePixelRatio)}}
+ }else{const[cx,cy]=state.cursor;g.beginPath();g.arc(cx*W,cy*H,7*devicePixelRatio,0,7);g.fillStyle=state.fingers.length?'#ffdd55':'#665577';g.fill()}
+ // info
+ const px=name=='tp'?[((a[2]-a[0])*info.tp_w/info.tp_res_x).toFixed(1)+' × '+((a[3]-a[1])*info.tp_h/info.tp_res_y).toFixed(1)+' mm']
+   :[Math.round((a[2]-a[0])*cfg.screen_w)+' × '+Math.round((a[3]-a[1])*cfg.screen_h)+' px'];
+ $(name+'info').textContent=px+'  aspect '+rectAsp(name,a).toFixed(3);
+}
+function nums(name){const e=ed[name],box=$(name+'n'),a=cfg[e.key];
+ if(!box.children.length){['x0','y0','x1','y1'].forEach((l,i)=>{const L=document.createElement('label');L.textContent=l+' (%)';
+  const I=document.createElement('input');I.type='number';I.step='0.1';I.onchange=()=>{const b=[...cfg[e.key]];b[i]=I.value/100;push({[e.key]:fix(b)});nums(name)};L.append(I);box.append(L)})}
+ [...box.querySelectorAll('input')].forEach((I,i)=>{if(document.activeElement!==I)I.value=(a[i]*100).toFixed(1)})}
+function hookDrag(name){const e=ed[name],c=e.c;let drag=null;
+ const pos=ev=>{const r=c.getBoundingClientRect();return[clamp((ev.clientX-r.left)/r.width),clamp((ev.clientY-r.top)/r.height)]};
+ c.onpointerdown=ev=>{c.setPointerCapture(ev.pointerId);const[u,v]=pos(ev),a=cfg[e.key],r=c.getBoundingClientRect(),tx=12/r.width,ty=12/r.height;
+  const nx0=Math.abs(u-a[0])<tx,nx1=Math.abs(u-a[2])<tx,ny0=Math.abs(v-a[1])<ty,ny1=Math.abs(v-a[3])<ty,
+   inx=u>a[0]-tx&&u<a[2]+tx,iny=v>a[1]-ty&&v<a[3]+ty;
+  const edges={x0:nx0&&iny,x1:nx1&&iny,y0:ny0&&inx,y1:ny1&&inx};
+  if(Object.values(edges).some(Boolean))drag={t:'edge',edges,asp:rectAsp(name,a)};
+  else if(u>a[0]&&u<a[2]&&v>a[1]&&v<a[3])drag={t:'move',u,v,a:[...a]};
+  else drag={t:'new',u,v,asp:rectAsp(name,a)}};
+ c.onpointermove=ev=>{if(!drag)return;const[u,v]=pos(ev);let a=[...cfg[e.key]];
+  if(drag.t=='move'){const w=drag.a[2]-drag.a[0],h=drag.a[3]-drag.a[1];let x0=clamp(drag.a[0]+u-drag.u,0,1-w),y0=clamp(drag.a[1]+v-drag.v,0,1-h);a=[x0,y0,x0+w,y0+h]}
+  else if(drag.t=='edge'){if(drag.edges.x0)a[0]=u;if(drag.edges.x1)a[2]=u;if(drag.edges.y0)a[1]=v;if(drag.edges.y1)a[3]=v;
+   a=fix(a);if($('lock').checked&&name=='tp'){const base=aspTp();if(drag.edges.x0||drag.edges.x1){const h=(a[2]-a[0])*base/drag.asp;if(drag.edges.y0)a[1]=a[3]-h;else a[3]=a[1]+h}else{const w=(a[3]-a[1])*drag.asp/base;a[2]=a[0]+w}a=fix(a)}}
+  else{a=fix([drag.u,drag.v,u,v]);if($('lock').checked&&name=='tp'){const base=aspTp(),w=a[2]-a[0],h=w*base/drag.asp;a[1]=v>drag.v?drag.v:drag.v-h;a[3]=a[1]+h;a=fix(a)}}
+  if(a[2]-a[0]>0.01&&a[3]-a[1]>0.01){push({[e.key]:a});nums(name)}};
+ c.onpointerup=()=>drag=null}
+function layout(){sizeCanvas(ed.tp,aspTp());sizeCanvas(ed.sc,aspSc())}
+document.querySelectorAll('[data-tp]').forEach(b=>b.onclick=()=>{const k=b.dataset.tp;let a=cfg.tp_area;
+ if(k=='full')a=[0,0,1,1];if(k=='aspect')a=setAsp('tp',a,rectAsp('sc',cfg.screen_area));
+ if(k=='center'){const w=a[2]-a[0],h=a[3]-a[1];a=[(1-w)/2,(1-h)/2,(1+w)/2,(1+h)/2]}push({tp_area:a});nums('tp')});
+document.querySelectorAll('[data-sc]').forEach(b=>b.onclick=()=>{const k=b.dataset.sc;let a=cfg.screen_area;const W=cfg.screen_w,H=cfg.screen_h;
+ if(k=='full')a=[0,0,1,1];
+ if(k=='osu'||k=='osuwide'){ // osu!stable playfield: 512x384 osu px, height = 0.8*screen height, centered, slight downward offset
+  const m=k=='osuwide'?1.12:1;const ph=0.8*H*m,pw=ph*4/3,x0=(W-pw)/2,y0=(H-ph)/2+0.02*H;a=fix([x0/W,y0/H,(x0+pw)/W,(y0+ph)/H])}
+ if(k=='center'){const w=a[2]-a[0],h=a[3]-a[1];a=[(1-w)/2,(1-h)/2,(1+w)/2,(1+h)/2]}push({screen_area:a});nums('sc')});
+const fields=['output','mode','key1','key2','clickpad_key','screen_w','screen_h','smoothing','toggle_fingers','invert_x','invert_y'];
+function fillForm(){for(const f of fields){const el=$(f);if(el.type=='checkbox')el.checked=!!cfg[f];else el.value=cfg[f]}}
+$('save').onclick=async()=>{const o={};for(const f of fields){const el=$(f);o[f]=el.type=='checkbox'?el.checked:el.type=='number'?+el.value:el.value}
+ const r=await post('/api/config',o);cfg=r.cfg;layout();$('status').textContent='saved';setTimeout(()=>$('status').textContent='',1200)};
+$('tog').onclick=()=>post('/api/enable',{enabled:!state.enabled});
+function setTog(on){const t=$('tog');t.textContent=on?'ON — touchpad captured':'OFF';t.classList.toggle('on',on)}
+(async()=>{const r=await (await fetch('/api/config')).json();cfg=r.cfg;info=r.info;
+ $('dev').textContent=info.device+' — '+(info.tp_w/info.tp_res_x).toFixed(0)+'×'+(info.tp_h/info.tp_res_y).toFixed(0)+' mm';
+ fillForm();layout();nums('tp');nums('sc');hookDrag('tp');hookDrag('sc');
+ const es=new EventSource('/api/stream');es.onmessage=m=>{state=JSON.parse(m.data);setTog(state.enabled)};
+ (function loop(){draw('tp');draw('sc');requestAnimationFrame(loop)})()})();
+addEventListener('resize',layout);
+</script></body></html>
