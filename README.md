@@ -69,7 +69,7 @@ Nothing else is needed. The web server uses only the Python standard library.
 ### 1. Get the code
 
 ```bash
-git clone <your-repo-url> AbPad
+git clone https://github.com/fuadxtps23/abpad.git AbPad
 cd AbPad
 ```
 
